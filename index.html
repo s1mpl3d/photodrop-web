@@ -532,16 +532,19 @@ async function startHost() {
     $('copy').onclick = () => navigator.clipboard?.writeText(url).then(() => toast('Link copied. Keep it private.'));
   });
   peer.on('error', e => ended('Couldn\'t start', 'Check your internet connection and start again. (' + e.type + ')'));
-  let pending = 0;
+  const waiting = new Set();   // reject() of each connection still waiting for its proof, oldest first
   peer.on('connection', c => {
     // Knowing the room ID is not enough: only a device that proves it holds the key takes the
     // session. Others are dropped and the QR code keeps working for your phone.
-    if (paired || pending >= 8) { c.on('open', () => c.close()); return; }
-    pending++;
+    if (paired) { c.on('open', () => c.close()); return; }
+    // when full, evict the oldest waiting connection instead of refusing the new one, so a flood
+    // of junk connections can't keep the real phone out
+    if (waiting.size >= 8) waiting.values().next().value();
     let settled = false;
     const n = b64.enc(crypto.getRandomValues(new Uint8Array(16)));
-    const reject = () => { if (settled) return; settled = true; pending--; clearTimeout(timer); try { c.close(); } catch {} };
-    const timer = setTimeout(reject, 10000);
+    const reject = () => { if (settled) return; settled = true; waiting.delete(reject); clearTimeout(timer); try { c.close(); } catch {} };
+    waiting.add(reject);
+    const timer = setTimeout(reject, 3000);
     const onProof = async m => {
       c.removeListener('data', onProof);
       if (settled) return;
@@ -550,7 +553,7 @@ async function startHost() {
         if (b64.enc(new Uint8Array(await unseal(key, m.c, `guest|proof|${n}`))) !== n) throw 0;
       } catch { return reject(); }
       if (settled || paired) return reject();
-      settled = true; pending--; clearTimeout(timer); paired = true;
+      settled = true; waiting.delete(reject); clearTimeout(timer); paired = true;
       wire(c);
       c.send({ t: 'hproof', c: await seal(key, b64.dec(m.n), `host|proof|${m.n}`) });   // prove ourselves to the phone
       onVerified();
