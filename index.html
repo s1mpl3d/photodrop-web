@@ -442,8 +442,9 @@ let role, key, ks, peer, conn, incoming = new Map(), textIvs = new Set(), closed
 const peerRole = () => role === 'host' ? 'guest' : 'host';
 const show = (id, on) => $(id).classList.toggle('hidden', !on);
 function setState(text, state) { $('sstatus').textContent = text; $('dot').className = 'dot' + (state ? ' ' + state : ''); }
+let wakeError = '';   // TEMPORARY, for the diagnostics
 async function keepAwake(on) {
-  try { if (on && !wake && navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); if (!on && wake) { await wake.release(); wake = null; } } catch {}
+  try { if (on && (!wake || wake.released) && navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); if (!on && wake) { await wake.release(); wake = null; } } catch (e) { wakeError = e.name; }
 }
 // TEMPORARY diagnostics for dropped connections: remove before merging
 let diag = null, diagTimer;
@@ -462,7 +463,7 @@ function watch(c) {
       path = `${l?.candidateType}/${l?.relayProtocol || l?.protocol} > ${r?.candidateType}, in ${pair.bytesReceived} out ${pair.bytesSent}`;
     } catch {}
   }, 2000);
-  diag = () => `${role} | ice ${states.join(' ') || '-'} | path ${path} | ${Math.round((Date.now() - t0) / 1000)}s | ${document.visibilityState}`;
+  diag = () => `${role} | ice ${states.join(' ') || '-'} | path ${path} | ${Math.round((Date.now() - t0) / 1000)}s | ${document.visibilityState} | screen lock ${!navigator.wakeLock ? 'unsupported' : wakeError || (wake ? 'got' : 'none')}`;
 }
 function ended(title, msg) {
   if (closed) return; closed = true;
