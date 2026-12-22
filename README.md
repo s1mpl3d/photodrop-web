@@ -16,7 +16,7 @@ Live: https://photodrop-web.vercel.app
 - **End-to-end encrypted.** Every message is encrypted with AES-256-GCM. The key is created on the computer and travels only in the QR link's `#fragment`, which browsers never send to servers.
 - **Bound messages.** Each chunk is authenticated with its sender role, transfer id and index, so chunks can't be reflected, reordered, swapped, replayed or dropped without detection.
 - **One peer per session.** Only the first device to connect is accepted.
-- **Metadata removal.** By default, GPS location, camera details and other EXIF/XMP data are stripped from JPEG and PNG without re-encoding (orientation is kept). HEIC/WebP are re-encoded.
+- **Metadata removal.** By default, GPS location, camera details and other EXIF/XMP data are stripped from JPEG and PNG without re-encoding (orientation is kept). HEIC/WebP are re-encoded. MP4 and MOV videos have their metadata blanked in place. RAW, AVIF, TIFF and other video formats are refused unless you choose to send the original.
 - **No third-party scripts at runtime.** PeerJS and qrcode-generator are vendored (see `vendor/SHA256SUMS`), and a strict Content Security Policy is set in `vercel.json`.
 
 The PeerJS public broker is used only to exchange connection info. It never sees the key or your files. Connections that can't go direct are relayed through PeerJS's TURN server, which only sees encrypted data.
