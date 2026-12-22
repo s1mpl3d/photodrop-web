@@ -605,8 +605,10 @@ async function newPeer() {
   try {
     const { iceServers } = await (await fetch('/api/turn', { signal: AbortSignal.timeout(5000) })).json();
     // browsers block port 53, and trying it only delays the connection
+    // TEMPORARY speed test: ?turn=tcp or ?turn=tls on the computer picks the transport to the relay
+    const forced = { '?turn=udp': /^turn:.*transport=udp/, '?turn=tcp': /^turn:.*transport=tcp/, '?turn=tls': /^turns:/ }[location.search];
     const iceTransportPolicy = role === 'host' && await hidesLocalAddress() ? 'relay' : 'all';
-    return new Peer({ config: { iceTransportPolicy, iceServers: iceServers.map(s => ({ ...s, urls: [].concat(s.urls).filter(u => !/:53(\?|$)/.test(u)) })) } });
+    return new Peer({ config: { iceTransportPolicy, iceServers: iceServers.map(s => ({ ...s, urls: [].concat(s.urls).filter(u => !/:53(\?|$)/.test(u) && (!forced || forced.test(u))) })).filter(s => s.urls.length) } });
   } catch { return new Peer(); }
 }
 let attempt = 0;   // a newer start-up makes an older, still-loading one give up
