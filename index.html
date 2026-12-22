@@ -186,7 +186,7 @@
         <p><b>Direct.</b> Your devices connect to each other with WebRTC. Files never touch this website.</p>
         <p><b>The code is the key.</b> The QR link ends in <code>#ID.KEY</code>. The part after <code>#</code> stays in your browser and is never sent anywhere. Everything is encrypted with that key (AES-256-GCM) before it leaves your device. Your computer only accepts a device that proves it has the key, so knowing the room ID alone gets nobody in.</p>
         <p><b>Finding each other.</b> A public PeerJS server introduces the two browsers. It sees an anonymous ID and IP addresses, never your files. If a direct path is blocked, a relay passes the data along, still encrypted.</p>
-        <p><b>Photo details.</b> "Remove location and camera info" cuts the hidden data (GPS, camera, date) out of JPEG and PNG files without touching the image. Other formats, like HEIC, are converted to high-quality JPEG.</p>
+        <p><b>Photo details.</b> "Remove location and camera info" cuts the hidden data (GPS, camera, date) out of JPEG and PNG files without touching the image. Other photo formats, like HEIC, are converted to high-quality JPEG. Videos, RAW, AVIF and TIFF can't be cleaned, so they are only sent with "Send the original".</p>
         <p><b>Limits.</b> Keep both pages open while sending. Files are held in memory, up to 1 GiB each.</p>
         <p><b>Open source.</b> Read the code or report a problem on <a href="https://github.com/s1mpl3d/photodrop-web" rel="noopener noreferrer" target="_blank">GitHub</a> (BSD 3-Clause license).</p>
       </details>
@@ -256,6 +256,8 @@ async function sessionCode(ks) {
 
 // ---------- photos: remove metadata WITHOUT re-encoding (pixels untouched) ----------
 const strippable = f => /^image\/(jpeg|png|webp|heic|heif)$/i.test(f.type) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name);
+// shortcut: videos, RAW, AVIF and TIFF are refused in strip mode; clean them in place when people need it
+const carriesDetails = f => /^(video\/|image\/(?!gif))/i.test(f.type) || /\.(mp4|m4v|mov|3gp|avi|mkv|webm|avif|tiff?|dng|cr[23]|nef|arw|raf|orf|rw2)$/i.test(f.name);
 const concat = parts => { const o = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let i = 0; for (const p of parts) { o.set(p, i); i += p.length; } return o; };
 
 function exifOrientation(buf) {            // buf = APP1 payload; returns 1..8 or 0 if absent
@@ -410,6 +412,10 @@ function ended(title, msg) {
   $('againtitle').textContent = title; $('againmsg').textContent = msg;
   setState('Not connected', 'bad'); keepAwake(false);
   try { conn && conn.close(); peer && peer.destroy(); } catch {}
+  queue = queue.then(abortIncoming);   // after whatever already arrived is processed
+}
+function abortIncoming() {
+  for (const [id, t] of incoming) if (t) { incoming.set(id, null); busy--; t.ui.fail('Not received. The connection closed.'); }
 }
 
 // Called once the key check has passed: the host after a valid proof, the guest after sending it.
@@ -492,12 +498,16 @@ async function sendFile(file) {
   if (!ready || !conn || !conn.open) return;
   if (file.size > MAX_BYTES) return addItem({ dir: 'out', name: file.name, size: file.size }).fail('Too large. The limit is 1 GB.');
   let blob = file, name = file.name, note;
+  if ($('modeStrip').checked && !strippable(file) && carriesDetails(file)) {
+    return addItem({ dir: 'out', name: file.name, size: file.size }).fail('Can\'t remove the details from this kind of file, so it wasn\'t sent. Choose "Send the original" to send it as it is.');
+  }
   if ($('modeStrip').checked && strippable(file)) {
     try { ({ blob, name, note } = await stripFile(file)); }
     catch { return addItem({ dir: 'out', name: file.name, size: file.size }).fail('Couldn\'t remove the details from this photo. Choose "Send the original" to send it as it is.'); }
   }
   const ui = addItem({ dir: 'out', name, size: blob.size, note });
   ui.setPreview && ui.setPreview(blob);
+  const c = conn, lost = () => closed || c !== conn || !c.open;
   busy++;
   try {
     const id = b64.enc(crypto.getRandomValues(new Uint8Array(9)));
@@ -505,10 +515,12 @@ async function sendFile(file) {
     let i = 0;
     for (let off = 0; off < blob.size; off += CHUNK, i++) {
       const buf = await blob.slice(off, off + CHUNK).arrayBuffer();
-      while (conn.dataChannel && conn.dataChannel.bufferedAmount > 4e6) await sleep(25);   // backpressure
+      while (!lost() && c.dataChannel && c.dataChannel.bufferedAmount > 4e6) await sleep(25);   // backpressure
+      if (lost()) break;
       conn.send({ t: 'chunk', id, i, c: await seal(key, buf, `${role}|${id}|${i}`) });
       ui.progress(Math.min(1, (off + buf.byteLength) / blob.size));
     }
+    if (lost()) return ui.fail('Not sent. The connection closed.');
     conn.send({ t: 'end', id, n: i });
     ui.done(null);
   } finally { busy--; }
@@ -544,7 +556,8 @@ async function startHost() {
     const n = b64.enc(crypto.getRandomValues(new Uint8Array(16)));
     const reject = () => { if (settled) return; settled = true; waiting.delete(reject); clearTimeout(timer); try { c.close(); } catch {} };
     waiting.add(reject);
-    const timer = setTimeout(reject, 3000);
+    // 'connection' fires on the offer, long before the channel is open: give ICE/TURN time to connect
+      let timer = setTimeout(reject, 30000);
     const onProof = async m => {
       c.removeListener('data', onProof);
       if (settled) return;
@@ -560,7 +573,11 @@ async function startHost() {
     };
     c.on('data', onProof);
     c.on('close', reject); c.on('error', reject);
-    c.on('open', () => c.send({ t: 'chal', n }));
+    c.on('open', () => {
+        if (settled) return;
+        clearTimeout(timer); timer = setTimeout(reject, 10000);   // now the window to prove the key
+        c.send({ t: 'chal', n });
+      });
   });
 }
 
