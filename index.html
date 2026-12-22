@@ -590,12 +590,23 @@ async function sendFiles(list) { for (const f of list) await sendFile(f); }
 
 // ---------- start-up ----------
 // TURN relay for networks with no direct path. Without it (local server, outage) only direct connections work.
+// A computer browser that hides its LAN address (hardened privacy settings) can only be reached directly
+// by looping through the router's public address, which is slow and unstable: use the relay instead.
+async function hidesLocalAddress() {
+  try {
+    const pc = new RTCPeerConnection(); let local = false;
+    pc.onicecandidate = e => { if (e.candidate?.candidate.includes(' typ host')) local = true; };
+    pc.createDataChannel(''); await pc.setLocalDescription();
+    await sleep(500); pc.close();   // local candidates need no server, they show up at once
+    return !local;
+  } catch { return false; }
+}
 async function newPeer() {
   try {
     const { iceServers } = await (await fetch('/api/turn', { signal: AbortSignal.timeout(5000) })).json();
     // browsers block port 53, and trying it only delays the connection
-    // TEMPORARY speed test: ?relay on the computer forces the relay path
-    return new Peer({ config: { iceTransportPolicy: location.search === '?relay' ? 'relay' : 'all', iceServers: iceServers.map(s => ({ ...s, urls: [].concat(s.urls).filter(u => !/:53(\?|$)/.test(u)) })) } });
+    const iceTransportPolicy = role === 'host' && await hidesLocalAddress() ? 'relay' : 'all';
+    return new Peer({ config: { iceTransportPolicy, iceServers: iceServers.map(s => ({ ...s, urls: [].concat(s.urls).filter(u => !/:53(\?|$)/.test(u)) })) } });
   } catch { return new Peer(); }
 }
 let attempt = 0;   // a newer start-up makes an older, still-loading one give up
