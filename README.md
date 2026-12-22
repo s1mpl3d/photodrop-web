@@ -19,7 +19,9 @@ Live: https://photodrop-web.vercel.app
 - **Metadata removal.** By default, GPS location, camera details and other EXIF/XMP data are stripped from JPEG and PNG without re-encoding (orientation is kept). HEIC/WebP are re-encoded. MP4 and MOV videos have their metadata blanked in place. RAW, AVIF, TIFF and other video formats are refused unless you choose to send the original.
 - **No third-party scripts at runtime.** PeerJS and qrcode-generator are vendored (see `vendor/SHA256SUMS`), and a strict Content Security Policy is set in `vercel.json`.
 
-The PeerJS public broker is used only to exchange connection info. It never sees the key or your files. Connections that can't go direct are relayed through PeerJS's TURN server, which only sees encrypted data.
+The PeerJS public broker is used only to exchange connection info. It never sees the key or your files. Connections that can't go direct are relayed through Cloudflare's TURN server, which only sees encrypted data.
+
+The relay needs a Cloudflare TURN key in the Vercel environment variables `TURN_KEY_ID` and `TURN_API_TOKEN` (see `api/turn.js`). Without them only direct connections work.
 
 ## Run locally
 

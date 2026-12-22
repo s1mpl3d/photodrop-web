@@ -185,7 +185,7 @@
         <summary>How it works</summary>
         <p><b>Direct.</b> Your devices connect to each other with WebRTC. Files never touch this website.</p>
         <p><b>The code is the key.</b> The QR link ends in <code>#ID.KEY</code>. The part after <code>#</code> stays in your browser and is never sent anywhere. Everything is encrypted with that key (AES-256-GCM) before it leaves your device. Your computer only accepts a device that proves it has the key, so knowing the room ID alone gets nobody in.</p>
-        <p><b>Finding each other.</b> A public PeerJS server introduces the two browsers. It sees an anonymous ID and IP addresses, never your files. If a direct path is blocked, a relay passes the data along, still encrypted.</p>
+        <p><b>Finding each other.</b> A public PeerJS server introduces the two browsers. It sees an anonymous ID and IP addresses, never your files. If a direct path is blocked, a Cloudflare relay passes the data along, still encrypted.</p>
         <p><b>Photo details.</b> "Remove location and camera info" cuts the hidden data (GPS, camera, date) out of JPEG and PNG files without touching the image. Other photo formats, like HEIC, are converted to high-quality JPEG. MP4 and MOV videos are cleaned without re-encoding. RAW, AVIF, TIFF and other video formats can't be cleaned, so they are only sent with "Send the original".</p>
         <p><b>Limits.</b> Keep both pages open while sending. Files are held in memory, up to 1 GiB each.</p>
         <p><b>Open source.</b> Read the code or report a problem on <a href="https://github.com/s1mpl3d/photodrop-web" rel="noopener noreferrer" target="_blank">GitHub</a> (BSD 3-Clause license).</p>
@@ -582,13 +582,25 @@ async function sendFile(file) {
 async function sendFiles(list) { for (const f of list) await sendFile(f); }
 
 // ---------- start-up ----------
+// TURN relay for networks with no direct path. Without it (local server, outage) only direct connections work.
+async function newPeer() {
+  try {
+    const { iceServers } = await (await fetch('/api/turn', { signal: AbortSignal.timeout(5000) })).json();
+    // browsers block port 53, and trying it only delays the connection
+    return new Peer({ config: { iceServers: iceServers.map(s => ({ ...s, urls: [].concat(s.urls).filter(u => !/:53(\?|$)/.test(u)) })) } });
+  } catch { return new Peer(); }
+}
+let attempt = 0;   // a newer start-up makes an older, still-loading one give up
 async function startHost() {
+  const mine = ++attempt;
   role = 'host'; closed = false; ready = false; incoming.clear(); textIvs.clear();
   show('again', false); show('session', false); show('pair', true); show('codewrap', false);
   $('qr').textContent = ''; setState('Waiting for your phone');
   key = await newKey();
   ks = await exportKey(key);
-  peer = new Peer();
+  const p = await newPeer();
+  if (mine !== attempt) return p.destroy();
+  peer = p;
   let paired = false;
   peer.on('open', id => {
     const url = location.origin + location.pathname + '#' + id + '.' + ks;
@@ -639,7 +651,9 @@ async function startGuest(target, k) {
   show('session', true); setState('Connecting to your computer');
   try { key = await importKey(k); } catch { return ended('This link is incomplete', 'Scan the QR code on your computer again.'); }
   history.replaceState(null, '', location.pathname);   // drop the key from the address bar and history
-  peer = new Peer();
+  const p = await newPeer();
+  if (closed) return p.destroy();
+  peer = p;
   peer.on('open', () => {
     wire(peer.connect(target, { reliable: true }));
     watch(conn);
