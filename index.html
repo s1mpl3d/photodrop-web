@@ -594,7 +594,8 @@ async function newPeer() {
   try {
     const { iceServers } = await (await fetch('/api/turn', { signal: AbortSignal.timeout(5000) })).json();
     // browsers block port 53, and trying it only delays the connection
-    return new Peer({ config: { iceServers: iceServers.map(s => ({ ...s, urls: [].concat(s.urls).filter(u => !/:53(\?|$)/.test(u)) })) } });
+    // TEMPORARY speed test: ?relay on the computer forces the relay path
+    return new Peer({ config: { iceTransportPolicy: location.search === '?relay' ? 'relay' : 'all', iceServers: iceServers.map(s => ({ ...s, urls: [].concat(s.urls).filter(u => !/:53(\?|$)/.test(u)) })) } });
   } catch { return new Peer(); }
 }
 let attempt = 0;   // a newer start-up makes an older, still-loading one give up
