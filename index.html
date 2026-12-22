@@ -445,24 +445,30 @@ function setState(text, state) { $('sstatus').textContent = text; $('dot').class
 async function keepAwake(on) {
   try { if (on && !wake && navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); if (!on && wake) { await wake.release(); wake = null; } } catch {}
 }
-// TEMPORARY diagnostics for the phone's failed connections: remove before merging
-let diag = null;
+// TEMPORARY diagnostics for dropped connections: remove before merging
+let diag = null, diagTimer;
 function watch(c) {
-  const pc = c.peerConnection; if (!pc) return;
-  const states = [], mine = new Set();
-  const kind = s => (s.match(/ typ (\w+)/) || [])[1] + (s.includes('.local') ? '-mdns' : '');
-  pc.addEventListener('icecandidate', e => { if (e.candidate) mine.add(kind(e.candidate.candidate)); });
-  pc.addEventListener('iceconnectionstatechange', () => states.push(pc.iceConnectionState));
-  const t0 = Date.now();
-  diag = () => {
-    const theirs = new Set((pc.remoteDescription?.sdp || '').split('\n').filter(l => l.startsWith('a=candidate')).map(kind));
-    return `ice ${states.join('>') || '-'} (now ${pc.iceConnectionState}) | phone ${[...mine]} | computer ${[...theirs]} | channel ${c.open ? 'open' : 'closed'} | challenge ${myNonce ? 'yes' : 'no'} | ${((Date.now() - t0) / 1000).toFixed(1)}s`;
-  };
+  const pc = c.peerConnection; if (!pc?.getStats) return;
+  const states = [], t0 = Date.now(); let path = 'none';
+  pc.addEventListener('iceconnectionstatechange', () => states.push(`${pc.iceConnectionState}@${Math.round((Date.now() - t0) / 1000)}s`));
+  clearInterval(diagTimer);
+  diagTimer = setInterval(async () => {
+    try {
+      const st = await pc.getStats(), all = [...st.values()];
+      const id = all.find(x => x.type === 'transport')?.selectedCandidatePairId;
+      const pair = st.get(id) || all.find(x => x.type === 'candidate-pair' && (x.selected || (x.nominated && x.state === 'succeeded')));
+      if (!pair) return;
+      const l = st.get(pair.localCandidateId), r = st.get(pair.remoteCandidateId);
+      path = `${l?.candidateType}/${l?.relayProtocol || l?.protocol} > ${r?.candidateType}, in ${pair.bytesReceived} out ${pair.bytesSent}`;
+    } catch {}
+  }, 2000);
+  diag = () => `${role} | ice ${states.join(' ') || '-'} | path ${path} | ${Math.round((Date.now() - t0) / 1000)}s | ${document.visibilityState}`;
 }
 function ended(title, msg) {
   if (closed) return; closed = true;
   show('session', false); show('pair', false); show('again', true); show('codewrap', false);
-  $('againtitle').textContent = title; $('againmsg').textContent = msg + (diag && role === 'guest' ? ' [' + diag() + ']' : '');
+  $('againtitle').textContent = title; $('againmsg').textContent = msg + (diag ? ' [' + diag() + ']' : '');
+  clearInterval(diagTimer);
   setState('Not connected', 'bad'); keepAwake(false);
   try { conn && conn.close(); peer && peer.destroy(); } catch {}
   queue = queue.then(abortIncoming);   // after whatever already arrived is processed
@@ -633,6 +639,7 @@ async function startHost() {
       if (settled || paired) return reject();
       settled = true; waiting.delete(reject); clearTimeout(timer); paired = true;
       wire(c);
+      watch(c);
       c.send({ t: 'hproof', c: await seal(key, b64.dec(m.n), `host|proof|${m.n}`) });   // prove ourselves to the phone
       onVerified();
     };
