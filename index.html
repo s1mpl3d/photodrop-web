@@ -186,7 +186,7 @@
         <p><b>Direct.</b> Your devices connect to each other with WebRTC. Files never touch this website.</p>
         <p><b>The code is the key.</b> The QR link ends in <code>#ID.KEY</code>. The part after <code>#</code> stays in your browser and is never sent anywhere. Everything is encrypted with that key (AES-256-GCM) before it leaves your device. Your computer only accepts a device that proves it has the key, so knowing the room ID alone gets nobody in.</p>
         <p><b>Finding each other.</b> A public PeerJS server introduces the two browsers. It sees an anonymous ID and IP addresses, never your files. If a direct path is blocked, a relay passes the data along, still encrypted.</p>
-        <p><b>Photo details.</b> "Remove location and camera info" cuts the hidden data (GPS, camera, date) out of JPEG and PNG files without touching the image. Other photo formats, like HEIC, are converted to high-quality JPEG. Videos, RAW, AVIF and TIFF can't be cleaned, so they are only sent with "Send the original".</p>
+        <p><b>Photo details.</b> "Remove location and camera info" cuts the hidden data (GPS, camera, date) out of JPEG and PNG files without touching the image. Other photo formats, like HEIC, are converted to high-quality JPEG. MP4 and MOV videos are cleaned without re-encoding. RAW, AVIF, TIFF and other video formats can't be cleaned, so they are only sent with "Send the original".</p>
         <p><b>Limits.</b> Keep both pages open while sending. Files are held in memory, up to 1 GiB each.</p>
         <p><b>Open source.</b> Read the code or report a problem on <a href="https://github.com/s1mpl3d/photodrop-web" rel="noopener noreferrer" target="_blank">GitHub</a> (BSD 3-Clause license).</p>
       </details>
@@ -255,8 +255,9 @@ async function sessionCode(ks) {
 }
 
 // ---------- photos: remove metadata WITHOUT re-encoding (pixels untouched) ----------
-const strippable = f => /^image\/(jpeg|png|webp|heic|heif)$/i.test(f.type) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name);
-// shortcut: videos, RAW, AVIF and TIFF are refused in strip mode; clean them in place when people need it
+const isMp4 = f => /^video\/(mp4|quicktime|3gpp)$/i.test(f.type) || /\.(mp4|m4v|mov|3gp)$/i.test(f.name);
+const strippable = f => isMp4(f) || /^image\/(jpeg|png|webp|heic|heif)$/i.test(f.type) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name);
+// shortcut: RAW, AVIF, TIFF, MKV, WebM and AVI are refused in strip mode; clean them in place when people need it
 const carriesDetails = f => /^(video\/|image\/(?!gif))/i.test(f.type) || /\.(mp4|m4v|mov|3gp|avi|mkv|webm|avif|tiff?|dng|cr[23]|nef|arw|raf|orf|rw2)$/i.test(f.name);
 const concat = parts => { const o = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let i = 0; for (const p of parts) { o.set(p, i); i += p.length; } return o; };
 
@@ -315,6 +316,43 @@ function stripPng(u8) {
   }
   return concat(out);
 }
+// MP4/MOV: metadata boxes become zeroed 'free' boxes of the same size, so sample offsets stay valid.
+// Only box headers and 'moov' are read into memory; video and audio are passed through as slices.
+// shortcut: GPS written into subtitle tracks (some drones) is not removed; blank those samples if needed.
+const fourcc = (u8, p) => String.fromCharCode(...u8.subarray(p, p + 4));
+const JUNK = new Set(['udta', 'meta', 'uuid', 'free', 'skip']);
+function box(u8, p, left) {                // header at u8[p]; left = bytes remaining in the parent
+  const dv = new DataView(u8.buffer, u8.byteOffset + p, Math.min(16, u8.length - p));
+  let size = dv.getUint32(0), head = 8;
+  if (size === 1) { size = Number(dv.getBigUint64(8)); head = 16; } else if (size === 0) size = left;
+  if (size < head || size > left) throw new Error('bad mp4');
+  return { size, head, type: fourcc(u8, p + 4) };
+}
+function blank(u8, p, { size, head }) { u8.set(enc.encode('free'), p + 4); u8.fill(0, p + head, p + size); }
+function cleanBoxes(u8, start, end) {
+  for (let p = start; p + 8 <= end;) {
+    const b = box(u8, p, end - p), body = p + b.head;
+    if (JUNK.has(b.type)) blank(u8, p, b);
+    else if (['mvhd', 'tkhd', 'mdhd'].includes(b.type)) u8.fill(0, body + 4, body + (u8[body] === 1 ? 20 : 12));   // creation and modification dates
+    else if (['trak', 'mdia', 'minf', 'stbl'].includes(b.type)) cleanBoxes(u8, body, p + b.size);
+    else if (b.type === 'stsd' && /^(gpmd|camm)$/.test(fourcc(u8, body + 12))) throw new Error('GPS track');   // location inside the media data
+    p += b.size;
+  }
+}
+async function stripMp4(file) {
+  const parts = []; let moov = false;
+  for (let p = 0; p < file.size;) {
+    const h = new Uint8Array(await file.slice(p, p + 16).arrayBuffer()), b = box(h, 0, file.size - p);
+    if (b.type === 'moov' || JUNK.has(b.type)) {
+      const u8 = new Uint8Array(await file.slice(p, p + b.size).arrayBuffer());
+      if (b.type === 'moov') { moov = true; cleanBoxes(u8, b.head, u8.length); } else blank(u8, 0, b);
+      parts.push(u8);
+    } else parts.push(file.slice(p, p + b.size));
+    p += b.size;
+  }
+  if (!moov) throw new Error('not an mp4');
+  return { blob: new Blob(parts, { type: file.type || MIME[ext(file.name)] || 'video/mp4' }), name: file.name, note: 'Details removed' };
+}
 async function reencode(file) {            // fallback for formats we can't strip in place (HEIC, WebP): slight quality loss
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
   const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
@@ -324,6 +362,7 @@ async function reencode(file) {            // fallback for formats we can't stri
   return { blob, name: file.name.replace(/\.[^.]+$/, '') + '.jpg', note: 'Details removed, converted to JPEG' };
 }
 async function stripFile(file) {
+  if (isMp4(file)) return stripMp4(file);
   const u8 = new Uint8Array(await file.arrayBuffer());
   if (u8[0] === 0xFF && u8[1] === 0xD8) return { blob: new Blob([stripJpeg(u8)], { type: 'image/jpeg' }), name: file.name, note: 'Details removed' };
   if (u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4E && u8[3] === 0x47) return { blob: new Blob([stripPng(u8)], { type: 'image/png' }), name: file.name, note: 'Details removed' };
@@ -503,7 +542,7 @@ async function sendFile(file) {
   }
   if ($('modeStrip').checked && strippable(file)) {
     try { ({ blob, name, note } = await stripFile(file)); }
-    catch { return addItem({ dir: 'out', name: file.name, size: file.size }).fail('Couldn\'t remove the details from this photo. Choose "Send the original" to send it as it is.'); }
+    catch { return addItem({ dir: 'out', name: file.name, size: file.size }).fail('Couldn\'t remove the details from this file. Choose "Send the original" to send it as it is.'); }
   }
   const ui = addItem({ dir: 'out', name, size: blob.size, note });
   ui.setPreview && ui.setPreview(blob);
