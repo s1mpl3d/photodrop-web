@@ -12,6 +12,6 @@ module.exports = async (req, res) => {
     res.status(200).json(await r.json());
   } catch (e) {
     console.error(e.message);
-    res.status(502).json({ error: 'relay unavailable' });
+    res.status(502).json({ error: 'relay unavailable', reason: e.message, hasKeyId: !!process.env.TURN_KEY_ID, hasToken: !!process.env.TURN_API_TOKEN });
   }
 };
