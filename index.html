@@ -445,10 +445,24 @@ function setState(text, state) { $('sstatus').textContent = text; $('dot').class
 async function keepAwake(on) {
   try { if (on && !wake && navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); if (!on && wake) { await wake.release(); wake = null; } } catch {}
 }
+// TEMPORARY diagnostics for the phone's failed connections: remove before merging
+let diag = null;
+function watch(c) {
+  const pc = c.peerConnection; if (!pc) return;
+  const states = [], mine = new Set();
+  const kind = s => (s.match(/ typ (\w+)/) || [])[1] + (s.includes('.local') ? '-mdns' : '');
+  pc.addEventListener('icecandidate', e => { if (e.candidate) mine.add(kind(e.candidate.candidate)); });
+  pc.addEventListener('iceconnectionstatechange', () => states.push(pc.iceConnectionState));
+  const t0 = Date.now();
+  diag = () => {
+    const theirs = new Set((pc.remoteDescription?.sdp || '').split('\n').filter(l => l.startsWith('a=candidate')).map(kind));
+    return `ice ${states.join('>') || '-'} (now ${pc.iceConnectionState}) | phone ${[...mine]} | computer ${[...theirs]} | channel ${c.open ? 'open' : 'closed'} | challenge ${myNonce ? 'yes' : 'no'} | ${((Date.now() - t0) / 1000).toFixed(1)}s`;
+  };
+}
 function ended(title, msg) {
   if (closed) return; closed = true;
   show('session', false); show('pair', false); show('again', true); show('codewrap', false);
-  $('againtitle').textContent = title; $('againmsg').textContent = msg;
+  $('againtitle').textContent = title; $('againmsg').textContent = msg + (diag && role === 'guest' ? ' [' + diag() + ']' : '');
   setState('Not connected', 'bad'); keepAwake(false);
   try { conn && conn.close(); peer && peer.destroy(); } catch {}
   queue = queue.then(abortIncoming);   // after whatever already arrived is processed
@@ -628,6 +642,7 @@ async function startGuest(target, k) {
   peer = new Peer();
   peer.on('open', () => {
     wire(peer.connect(target, { reliable: true }));
+    watch(conn);
     setTimeout(() => { if (!closed && !ready) ended('Couldn\'t connect', 'Make sure the page is still open on your computer, then scan the code again. Being on the same Wi-Fi helps.'); }, 25000);
   });
   peer.on('error', e => ended('Couldn\'t connect', e.type === 'peer-unavailable'
